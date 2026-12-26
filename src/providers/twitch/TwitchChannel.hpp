@@ -27,7 +27,6 @@
 
 #include <atomic>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <unordered_map>
 
@@ -218,10 +217,6 @@ public:
                         const TwitchAccount &moderator);
 
     // Data
-    const QString &subscriptionUrl();
-    const QString &channelUrl();
-    const QString &popoutPlayerUrl();
-    int chatterCount() const;
     bool isLive() const override;
     bool isRerun() const override;
     QString roomId() const;
@@ -397,6 +392,11 @@ public:
     void updateDisplayName(const QString &displayName);
 
     /**
+     * Returns the localized name of the user
+     **/
+    const QString &getLocalizedName() const override;
+
+    /**
      * Sync the text of the send wait timer to the actual time remaining.
      */
     void syncSendWaitTimer();
@@ -502,11 +502,6 @@ private:
 
     void onLiveStatusChanged(bool isLive, bool isInitialUpdate);
 
-    /**
-     * Returns the localized name of the user
-     **/
-    const QString &getLocalizedName() const override;
-
     QString prepareMessage(const QString &message) const;
 
     /**
@@ -552,15 +547,11 @@ private:
                             const TwitchAccount &moderator, QString textHint);
 
     // Data
-    const QString subscriptionUrl_;
-    const QString channelUrl_;
-    const QString popoutPlayerUrl_;
-    int chatterCount_{};
     UniqueAccess<StreamStatus> streamStatus_;
     UniqueAccess<RoomModes> roomModes;
     bool disconnected_{};
     std::optional<std::chrono::time_point<std::chrono::system_clock>>
-        lastConnectedAt_{};
+        lastConnectedAt_;
     std::atomic_flag loadingRecentMessages_ = ATOMIC_FLAG_INIT;
     std::unordered_map<QString, std::weak_ptr<MessageThread>> threads_;
 

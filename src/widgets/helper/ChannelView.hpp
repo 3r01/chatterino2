@@ -295,8 +295,7 @@ protected:
                          QPointF &relativePos, int &index);
 
 private:
-    struct InternalCtor {
-    };
+    struct InternalCtor {};
 
     ChannelView(InternalCtor tag, QWidget *parent, Split *split,
                 Context context, size_t messagesLimit);
@@ -340,6 +339,9 @@ private:
     /// This cancels any queued reveal and records whether cancelling should
     /// return to the bottom.
     void updateReplyNavigationScrollState();
+
+    void updateScrollbarLastMessageMarker(
+        const std::vector<MessageLayoutPtr> &messages);
 
     void drawMessages(QPainter &painter, const QRect &area);
     void setSelection(const SelectionItem &start, const SelectionItem &end);

@@ -334,9 +334,40 @@ void appendBadges(MessageBuilder *builder,
         builder->emplace<BadgeElement>(*badgeEmote, badge.flag_)
             ->setTooltip(tooltip);
     }
+}
 
-    builder->message().twitchBadges = badges;
-    builder->message().twitchBadgeInfos = badgeInfos;
+/// Parses the moderator and VIP badges the author has in the source channel
+/// of a shared chat message.
+std::vector<TwitchBadge> parseSharedChatBadges(Communi::TagsRef tags)
+{
+    auto badges = parseBadgeTag(tags, "source-badges");
+    std::erase_if(badges, [](const auto &badge) {
+        return badge.key_ != "moderator" && badge.key_ != "vip" &&
+               badge.key_ != "lead_moderator";
+    });
+    return badges;
+}
+
+/// Parses the badges of the author. For shared messages, this includes the
+/// moderator and VIP badges from the source channel.
+std::vector<TwitchBadge> parseAuthorBadges(Communi::TagsRef tags,
+                                           MessageFlags flags)
+{
+    auto badges = parseBadgeTag(tags);
+    if (!flags.has(MessageFlag::SharedMessage))
+    {
+        return badges;
+    }
+
+    auto authorBadges = parseSharedChatBadges(tags);
+    for (auto &badge : badges)
+    {
+        if (std::ranges::find(authorBadges, badge) == authorBadges.end())
+        {
+            authorBadges.push_back(std::move(badge));
+        }
+    }
+    return authorBadges;
 }
 
 std::vector<TwitchBadge> appendSharedChatBadges(
@@ -346,12 +377,6 @@ std::vector<TwitchBadge> appendSharedChatBadges(
     auto appendedBadges = std::vector<TwitchBadge>{};
     for (const auto &badge : sharedBadges)
     {
-        if (badge.key_ != "moderator" && badge.key_ != "vip" &&
-            badge.key_ != "lead_moderator")
-        {
-            continue;
-        }
-
         auto badgeEmote = getTwitchBadge(badge, twitchChannel);
         if (!badgeEmote)
         {
@@ -502,6 +527,7 @@ struct TokenizedText {
 struct TokenizedEmote {
     EmotePtr emote;
     bool trailingSpace = true;
+    bool lastEmote = false;
 };
 struct TokenizedGif {
     QString id;
@@ -512,6 +538,11 @@ struct TokenizedGif {
 struct TokenizedEmoji {
     EmotePtr emote;
 };
+
+bool isEmoteOccurrence(const TwitchSpecialOccurrence &special)
+{
+    return std::holds_alternative<TwitchEmoteOccurrence>(special.data);
+}
 
 /// Tokenizes `text` into words and special Twitch items (emotes).
 ///
@@ -556,22 +587,24 @@ void tokenizeWords(QStringView text,
 
             // A special item at the end always has a trailing space.
             bool trailingSpace = current == end || *current == ' ';
-            std::visit(
-                variant::Overloaded{[&](const TwitchEmoteOccurrence &emote) {
-                                        visitor(TokenizedEmote{
-                                            .emote = emote.ptr,
-                                            .trailingSpace = trailingSpace,
-                                        });
-                                    },
-                                    [&](const TwitchGifOccurrence &gif) {
-                                        visitor(TokenizedGif{
-                                            .id = gif.id,
-                                            .sourceLink = gif.sourceLink,
-                                            .link = gif.link,
-                                            .originalText = originalText,
-                                        });
-                                    }},
-                special.data);
+            std::visit(variant::Overloaded{
+                           [&](const TwitchEmoteOccurrence &emote) {
+                               visitor(TokenizedEmote{
+                                   .emote = emote.ptr,
+                                   .trailingSpace = trailingSpace,
+                                   .lastEmote = std::ranges::none_of(
+                                       specials.subspan(1), isEmoteOccurrence),
+                               });
+                           },
+                           [&](const TwitchGifOccurrence &gif) {
+                               visitor(TokenizedGif{
+                                   .id = gif.id,
+                                   .sourceLink = gif.sourceLink,
+                                   .link = gif.link,
+                                   .originalText = originalText,
+                               });
+                           }},
+                       special.data);
 
             specials = specials.subspan(1);
             continue;
@@ -1813,7 +1846,8 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
 
     if (args.isAction)
     {
-        builder.textColor_ = builder.message_->usernameColor;
+        builder.textColor_ =
+            MessageColor::username(builder.message_->usernameColor);
         builder->flags.set(MessageFlag::Action);
     }
 
@@ -1914,6 +1948,11 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
             textState.bitsLeft = optBits->toInt();
         }
 
+        if (tags.getOrEmpty("msg-id") == "gigantified-emote-message")
+        {
+            textState.gigantifiedEmote = true;
+        }
+
         // Twitch emotes
         auto twitchSpecials = parseTwitchOccurrences(
             tags, content, static_cast<int>(messageOffset));
@@ -1987,6 +2026,15 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
 void MessageBuilder::addEmoji(const EmotePtr &emote)
 {
     this->emplace<EmoteElement>(emote, MessageElementFlag::EmojiAll);
+}
+
+void MessageBuilder::addTwitchEmote(const EmotePtr &emote, bool trailingSpace,
+                                    bool gigantified)
+{
+    this->emplace<EmoteElement>(emote, MessageElementFlag::Emote,
+                                this->textColor_)
+        ->setGigantified(gigantified)
+        ->setTrailingSpace(trailingSpace);
 }
 
 void MessageBuilder::addTextOrEmote(TextState &state, QString string)
@@ -2577,14 +2625,15 @@ void MessageBuilder::parseThread(const QString &messageContent,
         this->emplace<TextElement>(
                 "@" + usernameText +
                     (threadRoot->flags.has(MessageFlag::Action) ? "" : ":"),
-                MessageElementFlag::RepliedMessage, threadRoot->usernameColor,
+                MessageElementFlag::RepliedMessage,
+                MessageColor::username(threadRoot->usernameColor),
                 FontStyle::ChatMediumSmall)
             ->setLink({Link::UserInfo, threadRoot->displayName});
 
         MessageColor color = MessageColor::Text;
         if (threadRoot->flags.has(MessageFlag::Action))
         {
-            color = threadRoot->usernameColor;
+            color = MessageColor::username(threadRoot->usernameColor);
         }
         this->emplace<SingleLineTextElement>(
                 threadRoot->messageText,
@@ -2649,7 +2698,7 @@ HighlightAlert MessageBuilder::parseHighlights(Communi::TagsRef tags,
     }
 
     auto currentUser = getApp()->getAccounts()->twitch.getCurrent();
-    auto badges = parseBadgeTag(tags);
+    auto badges = parseAuthorBadges(tags, this->message().flags);
     auto [highlighted, highlightResult] = getApp()->getHighlights()->check({
         .args = args,
         .twitchBadges = badges,
@@ -2743,7 +2792,7 @@ void MessageBuilder::appendUsername(Communi::TagsRef tags,
     {
         // Sender username
         this->emplace<TextElement>(usernameText, MessageElementFlag::Username,
-                                   this->usernameColor_,
+                                   MessageColor::username(this->usernameColor_),
                                    FontStyle::ChatMediumBold)
             ->setLink({Link::UserWhisper, this->message().displayName});
 
@@ -2754,8 +2803,9 @@ void MessageBuilder::appendUsername(Communi::TagsRef tags,
                                    MessageColor::System, FontStyle::ChatMedium);
 
         QColor selfColor = currentUser->color();
-        MessageColor selfMsgColor =
-            selfColor.isValid() ? selfColor : MessageColor::System;
+        MessageColor selfMsgColor = selfColor.isValid()
+                                        ? MessageColor::username(selfColor)
+                                        : MessageColor::System;
 
         // Your own username
         this->emplace<TextElement>(currentUser->getUserName() + ":",
@@ -2770,7 +2820,7 @@ void MessageBuilder::appendUsername(Communi::TagsRef tags,
         }
 
         this->emplace<TextElement>(usernameText, MessageElementFlag::Username,
-                                   this->usernameColor_,
+                                   MessageColor::username(this->usernameColor_),
                                    FontStyle::ChatMediumBold)
             ->setLink({Link::UserInfo, this->message().displayName});
     }
@@ -2847,9 +2897,8 @@ void MessageBuilder::addWords(
                 this->addEmoji(tok.emote);
             },
             [&](const TokenizedEmote &tok) {
-                this->emplace<EmoteElement>(
-                        tok.emote, MessageElementFlag::Emote, this->textColor_)
-                    ->setTrailingSpace(tok.trailingSpace);
+                this->addTwitchEmote(tok.emote, tok.trailingSpace,
+                                     state.gigantifiedEmote && tok.lastEmote);
             },
             [&](const TokenizedGif &gif) {
                 this->addTwitchGif(gif.id, gif.sourceLink, gif.link,
@@ -2902,7 +2951,7 @@ void MessageBuilder::appendTwitchBadges(Communi::TagsRef tags,
             makeSharedChatBadge(sourceName, sourceProfilePicture, sourceLogin),
             MessageElementFlag::BadgeSharedChannel);
 
-        const auto sourceBadges = parseBadgeTag(tags, "source-badges");
+        const auto sourceBadges = parseSharedChatBadges(tags);
         const auto appendedBadges = appendSharedChatBadges(
             this, sourceBadges, sourceName, twitchChannel);
 
@@ -2920,6 +2969,10 @@ void MessageBuilder::appendTwitchBadges(Communi::TagsRef tags,
 
     auto badgeInfos = parseBadgeInfoTag(tags);
     appendBadges(this, badges, badgeInfos, twitchChannel);
+
+    this->message().twitchBadges =
+        parseAuthorBadges(tags, this->message().flags);
+    this->message().twitchBadgeInfos = std::move(badgeInfos);
 }
 
 void MessageBuilder::appendChatterinoBadges(const QString &userID)

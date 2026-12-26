@@ -378,6 +378,12 @@ bool EmoteElement::isIgnored() const
            getSettings()->isEmoteIgnored(this->emote_->name.string);
 }
 
+EmoteElement *EmoteElement::setGigantified(bool gigantified)
+{
+    this->gigantified_ = gigantified;
+    return this;
+}
+
 void EmoteElement::addToContainer(MessageLayoutContainer &container,
                                   const MessageLayoutContext &ctx)
 {
@@ -389,7 +395,11 @@ void EmoteElement::addToContainer(MessageLayoutContainer &container,
     const bool ignored = this->isIgnored();
     if (ctx.flags.has(MessageElementFlag::EmoteImage) && !ignored)
     {
-        auto image = getEmoteImage(this->emote_, container.getImageScale(),
+        const auto gigantifiedScale =
+            this->gigantified_ ? getSettings()->gigantifiedEmoteScale.getValue()
+                               : 1.F;
+        auto image = getEmoteImage(this->emote_,
+                                   container.getImageScale() * gigantifiedScale,
                                    this->cappedImageSize_, this->cappedImage_);
 
         if (image->isEmpty())
@@ -402,6 +412,11 @@ void EmoteElement::addToContainer(MessageLayoutContainer &container,
 
             auto size = getEmoteSize(this->emote_, image) *
                         container.getScale() * emoteScale;
+
+            if (this->gigantified_)
+            {
+                size *= gigantifiedScale;
+            }
 
             container.addElement(this->makeImageLayoutElement(image, size));
             return;
@@ -457,6 +472,10 @@ QJsonObject EmoteElement::toJson() const
     {
         base["text"_L1] = this->textElement_->toJson();
     }
+    if (this->gigantified_)
+    {
+        base["gigantified"_L1] = true;
+    }
 
     return base;
 }
@@ -470,6 +489,7 @@ std::unique_ptr<MessageElement> EmoteElement::clone() const
 {
     auto elem = std::make_unique<EmoteElement>(this->emote_, this->getFlags(),
                                                this->textColor_);
+    elem->gigantified_ = this->gigantified_;
     elem->cloneFrom(*this);
     return elem;
 }
@@ -890,6 +910,8 @@ void TextElement::addToContainer(MessageLayoutContainer &container,
     {
         auto metrics =
             app->getFonts()->getFontMetrics(this->style_, container.getScale());
+        const bool normalize = !this->color_.isUsernameColor() ||
+                               getSettings()->readableUsernameColors;
 
         for (const auto &word : this->words_)
         {
@@ -898,7 +920,10 @@ void TextElement::addToContainer(MessageLayoutContainer &container,
             auto getTextLayoutElement = [&](QString text, qreal width,
                                             bool hasTrailingSpace) {
                 auto color = this->color_.getColor(ctx.messageColors);
-                app->getThemes()->normalizeColor(color);
+                if (normalize)
+                {
+                    app->getThemes()->normalizeColor(color);
+                }
 
                 auto *e = new TextLayoutElement(
                     creator, text, QSizeF(width, metrics.height()), color,
@@ -1149,11 +1174,16 @@ void SingleLineTextElement::addToContainer(MessageLayoutContainer &container,
     {
         auto metrics =
             app->getFonts()->getFontMetrics(this->style_, container.getScale());
+        const bool normalize = !this->color_.isUsernameColor() ||
+                               getSettings()->readableUsernameColors;
 
         auto getTextLayoutElement = [&](QString text, qreal width,
                                         bool hasTrailingSpace) {
             auto color = this->color_.getColor(ctx.messageColors);
-            app->getThemes()->normalizeColor(color);
+            if (normalize)
+            {
+                app->getThemes()->normalizeColor(color);
+            }
 
             auto *e = new TextLayoutElement(
                 *this, text, QSizeF(width, metrics.height()), color,
@@ -1352,7 +1382,7 @@ MentionElement::MentionElement(const QString &displayName, QString loginName_,
                                MessageElementFlags messageFlags)
     : TextElement(displayName, messageFlags)
     , fallbackColor_(fallbackColor_)
-    , userColor_(userColor_)
+    , userColor_(userColor_.asUsernameColor())
     , userLoginName_(std::move(loginName_))
 {
 }
@@ -1365,7 +1395,7 @@ MentionElement::MentionElement(TextElement::CloneConstructorTag /* hack */,
     : TextElement(MentionElement::CloneConstructorTag{}, std::move(words),
                   messageFlags)
     , fallbackColor_(fallbackColor_)
-    , userColor_(userColor_)
+    , userColor_(userColor_.asUsernameColor())
     , userLoginName_(std::move(loginName_))
 {
 }
@@ -1377,7 +1407,8 @@ MentionElement::MentionElement(const QString &displayName, QString loginName_,
     : TextElement(displayName,
                   {MessageElementFlag::Text, MessageElementFlag::Mention})
     , fallbackColor_(fallbackColor_)
-    , userColor_(userColor_.isValid() ? userColor_ : fallbackColor_)
+    , userColor_(userColor_.isValid() ? MessageColor::username(userColor_)
+                                      : fallbackColor_)
     , userLoginName_(std::move(loginName_))
 {
 }

@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CONAN_VERSION: 2.28.1
+  CONAN_VERSION: 2.35.0
   HTTPBOX_TAG: v0.2.1
   QT_QPA_PLATFORM: minimal
   QT_VERSION: 6.8.3
@@ -140,8 +140,7 @@ jobs:
               -s build_type=RelWithDebInfo `
               -c tools.cmake.cmaketoolchain:generator="NMake Makefiles" `
               -b missing `
-              --output-folder=. `
-              -o with_openssl3=True
+              --output-folder=.
           Pop-Location
 
       - name: Configure and build application and tests
@@ -314,8 +313,7 @@ jobs:
             -s build_type=Release \
             -c tools.cmake.cmaketoolchain:generator=Ninja \
             -b missing \
-            --output-folder=build \
-            -o with_openssl3=True
+            --output-folder=build
 
       - name: Configure and build application
         shell: bash
